@@ -96,6 +96,52 @@ window.alert = function(msg) {
 
 window.showToast = showToast;
 
+/**
+ * Universal clipboard copy helper with transparent fallback for non-secure HTTP contexts.
+ */
+async function copyTextToClipboard(text) {
+  if (!text) return false;
+  // Try modern Clipboard API if supported and in secure context
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (err) {
+      console.warn('navigator.clipboard.writeText failed, using fallback:', err);
+    }
+  }
+
+  // Fallback for HTTP / local non-secure contexts / blocked permissions
+  try {
+    const textArea = document.createElement('textarea');
+    textArea.value = text;
+    textArea.style.position = 'fixed';
+    textArea.style.top = '0';
+    textArea.style.left = '0';
+    textArea.style.width = '2em';
+    textArea.style.height = '2em';
+    textArea.style.padding = '0';
+    textArea.style.border = 'none';
+    textArea.style.outline = 'none';
+    textArea.style.boxShadow = 'none';
+    textArea.style.background = 'transparent';
+    textArea.style.opacity = '0';
+    textArea.setAttribute('readonly', '');
+    document.body.appendChild(textArea);
+    textArea.focus();
+    textArea.select();
+    textArea.setSelectionRange(0, text.length);
+    const successful = document.execCommand('copy');
+    document.body.removeChild(textArea);
+    return successful;
+  } catch (err) {
+    console.error('copyTextToClipboard fallback failed:', err);
+    return false;
+  }
+}
+
+window.copyTextToClipboard = copyTextToClipboard;
+
 document.addEventListener('DOMContentLoaded', () => {
   initEventListeners();
   initStatsToggle();
@@ -402,24 +448,21 @@ function initEventListeners() {
         return;
       }
       try {
-        await navigator.clipboard.writeText(value.trim());
-        const origText = btn.textContent;
-        btn.textContent = '✓';
-        btn.style.color = '#34d399';
-        showToast('API key copied to clipboard!', 'success');
-        setTimeout(() => {
-          btn.textContent = origText;
-          btn.style.color = '';
-        }, 1500);
+        const ok = await copyTextToClipboard(value.trim());
+        if (ok) {
+          const origText = btn.textContent;
+          btn.textContent = '✓';
+          btn.style.color = '#34d399';
+          showToast('API key copied to clipboard!', 'success');
+          setTimeout(() => {
+            btn.textContent = origText;
+            btn.style.color = '';
+          }, 1500);
+        } else {
+          showToast('Failed to copy API key', 'error');
+        }
       } catch (err) {
-        // Fallback for non-https or permission issues
-        const temp = document.createElement('textarea');
-        temp.value = value.trim();
-        document.body.appendChild(temp);
-        temp.select();
-        document.execCommand('copy');
-        document.body.removeChild(temp);
-        showToast('API key copied to clipboard!', 'success');
+        showToast('Failed to copy API key', 'error');
       }
     });
   });
@@ -2280,17 +2323,43 @@ async function openTorrentDetails(item) {
   if (!safeDetailMagnet.startsWith('magnet:?')) {
     safeDetailMagnet = `magnet:?xt=urn:btih:${encodeURIComponent(item.info_hash)}&dn=${encodeURIComponent(item.name || '')}`;
   }
-  document.getElementById('detail-magnet').textContent = safeDetailMagnet;
-  document.getElementById('detail-magnet-link').href = safeDetailMagnet;
+  const detailMagnetBox = document.getElementById('detail-magnet');
+  if (detailMagnetBox) {
+    detailMagnetBox.textContent = safeDetailMagnet;
+    detailMagnetBox.title = 'Click to copy Magnet link';
+    detailMagnetBox.style.cursor = 'pointer';
+    detailMagnetBox.onclick = async () => {
+      const ok = await copyTextToClipboard(safeDetailMagnet);
+      if (ok) {
+        showToast('Magnet link copied to clipboard!', 'success');
+      }
+    };
+  }
+
+  const magnetLink = document.getElementById('detail-magnet-link');
+  if (magnetLink) {
+    magnetLink.href = safeDetailMagnet;
+  }
 
   const btnCopyMagnet = document.getElementById('btn-copy-magnet');
   if (btnCopyMagnet) {
-    btnCopyMagnet.onclick = () => {
-      navigator.clipboard.writeText(safeDetailMagnet).then(() => {
+    btnCopyMagnet.onclick = async (e) => {
+      e.preventDefault();
+      const ok = await copyTextToClipboard(safeDetailMagnet);
+      if (ok) {
         const orig = btnCopyMagnet.textContent;
         btnCopyMagnet.textContent = '✓ Copied!';
-        setTimeout(() => btnCopyMagnet.textContent = orig, 1500);
-      });
+        btnCopyMagnet.style.borderColor = 'var(--accent-green, #10b981)';
+        btnCopyMagnet.style.color = '#34d399';
+        showToast('Magnet link copied to clipboard!', 'success');
+        setTimeout(() => {
+          btnCopyMagnet.textContent = orig;
+          btnCopyMagnet.style.borderColor = '';
+          btnCopyMagnet.style.color = '';
+        }, 1500);
+      } else {
+        showToast('Failed to copy magnet link to clipboard', 'error');
+      }
     };
   }
 
@@ -2322,13 +2391,17 @@ async function openTorrentDetails(item) {
 
   const btnCopyFiles = document.getElementById('btn-copy-files');
   if (btnCopyFiles) {
-    btnCopyFiles.onclick = () => {
+    btnCopyFiles.onclick = async () => {
       const text = activeDetailFiles.map(f => f.path).join('\n');
-      navigator.clipboard.writeText(text).then(() => {
+      const ok = await copyTextToClipboard(text);
+      if (ok) {
         const orig = btnCopyFiles.textContent;
         btnCopyFiles.textContent = '✓ Copied!';
+        showToast('File list copied to clipboard!', 'success');
         setTimeout(() => btnCopyFiles.textContent = orig, 1500);
-      });
+      } else {
+        showToast('Failed to copy file list', 'error');
+      }
     };
   }
 
@@ -3635,8 +3708,12 @@ function initKeyboardNavigation() {
         e.preventDefault();
         const it = currentTorrents[focusedIndex];
         const magnet = it.magnet_uri || `magnet:?xt=urn:btih:${it.info_hash}&dn=${encodeURIComponent(it.name)}`;
-        navigator.clipboard.writeText(magnet).then(() => {
-          showToast(`Magnet copied for "${it.name.slice(0, 30)}..."`, 'success');
+        copyTextToClipboard(magnet).then((ok) => {
+          if (ok) {
+            showToast(`Magnet copied for "${it.name.slice(0, 30)}..."`, 'success');
+          } else {
+            showToast('Failed to copy magnet link', 'error');
+          }
         });
       }
       return;
